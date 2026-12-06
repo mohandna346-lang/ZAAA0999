@@ -1,0 +1,11 @@
+{
+  "name": "gbb-scanner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GBB Setup Scanner for XAUUSD (gold)",
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  }
+}

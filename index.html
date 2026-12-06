@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D1B22">
+<title>GBB Scanner</title>
+<style>
+:root{
+  --bg:#0D1B22; --surface:#14272F; --raised:#1B3340; --line:#2A4654;
+  --text:#E8F0F3; --muted:#8AA3AF;
+  --long:#00E39A; --short:#FF3B6B; --form:#FFB020; --entry:#9BA4B0;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Arabic",sans-serif;
+  font-size:15px;line-height:1.5}
+body{padding:calc(env(safe-area-inset-top,0px) + 14px) 14px calc(env(safe-area-inset-bottom,0px) + 24px)}
+.num{direction:ltr;unicode-bidi:isolate;display:inline-block;font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--form);outline-offset:2px}
+
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:18px;margin:0;font-weight:700;letter-spacing:.2px}
+.sym{font-size:12px;font-weight:700;color:var(--form);background:rgba(255,176,32,.14);padding:2px 8px;border-radius:99px;margin-inline-start:6px;vertical-align:middle}
+.icons{display:flex;gap:4px}
+.ibtn{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;color:var(--muted)}
+.ibtn:active{background:var(--surface)}
+.ibtn svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.spin svg{animation:rot .8s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+
+.seg{display:flex;background:var(--surface);border-radius:10px;padding:3px;gap:3px;margin-bottom:8px}
+.seg button{flex:1;padding:8px 0;border-radius:8px;color:var(--muted);font-weight:600}
+.seg button.on{background:var(--raised);color:var(--text)}
+
+.hero{margin:14px 0;padding:14px 16px;background:var(--surface);border-radius:12px;border-inline-start:5px solid var(--line)}
+.hero.long{border-color:var(--long)} .hero.short{border-color:var(--short)} .hero.form{border-color:var(--form)}
+.hero .big{font-size:30px;font-weight:800;line-height:1.15}
+.hero.long .big{color:var(--long)} .hero.short .big{color:var(--short)}
+.hero .sub{color:var(--muted);margin-top:4px}
+.hero .px{margin-top:10px;display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.hero .px b{color:var(--text);font-size:16px}
+
+.panel{background:var(--surface);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.panel h2{font-size:14px;margin:0 0 10px;color:var(--muted);font-weight:600}
+canvas{width:100%;height:280px;display:block;border-radius:8px;touch-action:none}
+.gl{float:left;color:var(--form);font-weight:700;font-size:13px;padding:0 4px}
+.gl[hidden]{display:none}
+
+.lv{display:grid;grid-template-columns:auto 1fr auto;gap:6px 12px;align-items:center}
+.lv .k{color:var(--muted)} .lv .v{font-weight:600;text-align:end}
+.lv .tick{color:var(--long);font-size:13px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;margin-inline-end:8px;vertical-align:middle}
+.res{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:700;color:#0B0F14}
+
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:10px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row .nm{font-weight:600}
+.pill{padding:2px 12px;border-radius:99px;font-size:13px;font-weight:700;text-align:center;min-width:76px}
+.pill.long{background:var(--long);color:#0B0F14} .pill.short{background:var(--short);color:#0B0F14}
+.pill.form{background:rgba(255,176,32,.18);color:var(--form)}
+.pill.dormant{color:var(--muted)} .pill.off{color:#566E7A}
+.row .st{grid-column:1/3;color:var(--muted);font-size:13px}
+.row.dim .nm,.row.dim .st{opacity:.45}
+
+.chips{display:flex;gap:6px 14px;flex-wrap:wrap}
+.note{color:var(--muted);font-size:13px;padding:10px 4px}
+.err{background:rgba(255,59,107,.12);border:1px solid var(--short);color:var(--text);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.err button{margin-top:8px;color:var(--form);font-weight:700}
+.loading{padding:40px 0;text-align:center;color:var(--muted)}
+
+/* settings sheet */
+.sheet{position:fixed;inset:0;background:rgba(5,10,14,.7);display:none;z-index:10}
+.sheet.open{display:block}
+.sheet .box{position:absolute;inset-inline:0;bottom:0;max-height:88vh;overflow:auto;background:var(--bg);
+  border-radius:18px 18px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom,0px) + 20px);border-top:1px solid var(--line)}
+.sheet h3{margin:0 0 12px;font-size:17px}
+.sheet h4{margin:16px 0 6px;font-size:13px;color:var(--muted);font-weight:600}
+.f{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0}
+.f input[type=number],.f input[type=text],.f select{width:50%;max-width:200px;background:var(--surface);color:var(--text);
+  border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;direction:ltr;text-align:left}
+.f input[type=checkbox]{width:22px;height:22px;accent-color:var(--long)}
+.hint{color:var(--muted);font-size:12px;margin:-2px 0 6px}
+.btns{display:flex;gap:10px;margin-top:18px}
+.btns button{flex:1;padding:12px;border-radius:10px;font-weight:700}
+.btns .save{background:var(--long);color:#0B0F14}
+.btns .ghost{background:var(--surface);color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>GBB Scanner <span class="sym">XAU/USD</span></h1>
+  <div class="icons">
+    <button class="ibtn" id="btnRefresh" aria-label="تحديث">
+      <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+    </button>
+    <button class="ibtn" id="btnSettings" aria-label="الإعدادات">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="seg" id="stratSeg">
+  <button data-v="scalp" class="on">استراتيجية السكالب</button>
+  <button data-v="ict">ICT</button>
+</div>
+<div class="seg" id="tfSeg">
+  <button data-v="15m">15 دقيقة</button>
+  <button data-v="1h" class="on">ساعة</button>
+  <button data-v="4h">4 ساعات</button>
+</div>
+
+<main id="main"><div class="loading">جاري تحميل البيانات…</div></main>
+
+<div class="sheet" id="sheet">
+  <div class="box" id="sheetBox"></div>
+</div>
+
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

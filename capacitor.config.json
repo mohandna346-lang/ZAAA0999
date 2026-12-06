@@ -1,0 +1,7 @@
+{
+  "appId": "com.gbb.scanner",
+  "appName": "GBB Scanner",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "plugins": { "CapacitorHttp": { "enabled": true } }
+}
