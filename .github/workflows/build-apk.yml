@@ -20,7 +20,7 @@ jobs:
       - name: Prepare www folder
         run: |
           mkdir -p www
-          cp index.html app.js engine.js www/
+          cp index.html app.js engine.js vision.js www/
       - name: Install dependencies
         run: npm install
       - name: Add Android platform
@@ -30,7 +30,7 @@ jobs:
           mkdir -p assets
           cp iconn.png assets/icon-only.png
           npm install @capacitor/assets --save-dev
-          npx capacitor-assets generate --android
+          npx capacitor-assets generate --android --iconBackgroundColor '#12233C' --iconBackgroundColorDark '#12233C'
       - name: Sync web files
         run: npx cap sync android
       - name: Build debug APK
