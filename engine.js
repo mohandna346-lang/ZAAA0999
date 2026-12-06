@@ -8,7 +8,10 @@
     orSession: 'NY', orMin: 15,
     vwapAway: 6, emaWindow: 3, brtTol: 0.3, brtWindow: 20, sweepLen: 20, divGap: 60,
     // ICT Entry Model (sweep -> MSS -> FVG entry)
-    ictPivLen: 8, ictIntLen: 3, ictMaxWait: 20, ictRR: 2, ictMinRisk: 0.2, ictMinQual: 0, ictPendBars: 60
+    ictPivLen: 8, ictIntLen: 3, ictMaxWait: 20, ictRR: 2, ictMinRisk: 0.2, ictMinQual: 0, ictPendBars: 60,
+    // OB (MELONA order blocks + OPFX supply/demand zones)
+    obSwingLen: 15, obMinDist: 44, obLenZ: 10, obAtrLen: 14, obTp1: 2, obTp2: 3.5, obMaxZones: 10,
+    obShowLast: 6, obMarkLen: 5, obShowMarks: true, obMaxBars: 100, obMitig: 'Close'
   };
 
   const SETUPS = [
@@ -461,7 +464,156 @@
     };
   }
 
-  const api = { run, runICT, DEFAULTS, SETUPS, ORB_PRESETS };
+  // ── OB: order blocks + supply/demand zones with signals ───────────────────
+  // JavaScript port of the core of "MELONA OB, OPFX ZONA PREMIUM":
+  //   1. Single-candle order blocks ("pressure") until mitigated
+  //   2. Swing order-block markers
+  //   3. OPFX supply / demand zones (swing pivots, height = 1 x ATR20, merged, invalidated on close)
+  //   4. OPFX signal: a local extreme forming inside an active zone -> SELL / BUY with SL and TP1/TP2
+  function winMax(a, i, len) { if (i - len + 1 < 0) return NaN; let m = -Infinity; for (let j = i - len + 1; j <= i; j++) if (a[j] > m) m = a[j]; return m; }
+  function winMin(a, i, len) { if (i - len + 1 < 0) return NaN; let m = Infinity; for (let j = i - len + 1; j <= i; j++) if (a[j] < m) m = a[j]; return m; }
+
+  function runOB(candles, userOpts) {
+    const o = Object.assign({}, DEFAULTS, userOpts || {});
+    const n = candles.length;
+    const T = candles.map(c => c.t), O = candles.map(c => c.o), H = candles.map(c => c.h),
+          L = candles.map(c => c.l), C = candles.map(c => c.c);
+    const atrS = atrArr(H, L, C, Math.max(5, Math.round(o.obAtrLen)));
+    const atr20 = atrArr(H, L, C, 20);
+    const sw = Math.max(3, Math.round(o.obSwingLen)), lenZ = Math.max(2, Math.round(o.obLenZ));
+    const mk = Math.max(2, Math.round(o.obMarkLen)), minDist = Math.max(1, Math.round(o.obMinDist));
+    const showLast = Math.max(1, Math.min(15, Math.round(o.obShowLast)));
+    const maxZones = Math.max(3, Math.round(o.obMaxZones));
+
+    const zones = [], trades = [], marks = [];
+    const bullP = [], bearP = [];
+    const cnt = { fired: 0, t1: 0, t2: 0, stop: 0, exp: 0 };
+    let lastSupply = 0, lastDemand = 0, lastState = 0;
+
+    const inZone = (type, price) => zones.some(z => z.type === type && !z.broken && price >= z.bottom && price <= z.top);
+    const overlap = (arr, top, bottom) => arr.length > 1 && arr.some(e => (top < e.top && top > e.bottom) || (bottom > e.bottom && bottom < e.top));
+
+    for (let i = 0; i < n; i++) {
+      // advance open trades (signals are tracked from the bar after they print)
+      for (const t of trades) {
+        if (t.done || t.bar >= i) continue;
+        const d = t.dir;
+        const hitStop = d === 1 ? L[i] <= t.sl : H[i] >= t.sl;
+        const hit1 = d === 1 ? H[i] >= t.tp1 : L[i] <= t.tp1;
+        const hit2 = d === 1 ? H[i] >= t.tp2 : L[i] <= t.tp2;
+        if (hitStop) {
+          if (t.stage === 0) cnt.stop++;
+          t.done = true; t.result = 'stop'; t.closeBar = i;
+        } else {
+          if (hit1 && t.stage < 1) { t.stage = 1; cnt.t1++; }
+          if (hit2 && t.stage < 2) { t.stage = 2; cnt.t2++; t.done = true; t.result = 'TP2'; t.closeBar = i; }
+          else if (i - t.bar >= o.obMaxBars) { if (t.stage === 0) cnt.exp++; t.done = true; t.result = 'expired'; t.closeBar = i; }
+        }
+      }
+
+      // 1. single candle order blocks
+      if (i >= 2) {
+        const bullDet = O[i - 2] > C[i - 2] && C[i - 1] > O[i - 1] && C[i] > O[i] && L[i - 1] < L[i - 2] && C[i] > H[i - 1];
+        const bearDet = O[i - 2] < C[i - 2] && C[i - 1] < O[i - 1] && C[i] < O[i] && H[i - 1] > H[i - 2] && C[i] < L[i - 1];
+        if (bearDet) {
+          const b = { top: H[i - 1], bottom: L[i - 1], barStart: i - 1 };
+          if (!overlap(bearP, b.top, b.bottom)) bearP.push(b);
+          if (bearP.length > 20) bearP.shift();
+        }
+        if (bullDet) {
+          const b = { top: H[i - 1], bottom: L[i - 1], barStart: i - 1 };
+          if (!overlap(bullP, b.top, b.bottom)) bullP.push(b);
+          if (bullP.length > 20) bullP.shift();
+        }
+      }
+      // mitigation is only checked on the newest `showLast` blocks, one removal per bar (same as the indicator)
+      let cb = 0;
+      for (let k = bullP.length - 1; k >= 0; k--) {
+        if (cb < showLast) { if (bullP[k].bottom > (o.obMitig === 'Wick' ? L[i] : C[i])) { bullP.splice(k, 1); break; } cb++; }
+      }
+      cb = 0;
+      for (let k = bearP.length - 1; k >= 0; k--) {
+        if (cb < showLast) { if (bearP[k].top < (o.obMitig === 'Wick' ? H[i] : C[i])) { bearP.splice(k, 1); break; } cb++; }
+      }
+
+      // 2. swing order block markers
+      if (i >= 1) {
+        const hh = winMax(H, i, mk), hp = winMax(H, i - 1, mk), ll = winMin(L, i, mk), lp = winMin(L, i - 1, mk);
+        const bullOB = !isNaN(hp) && H[i] >= hp && H[i] <= hh && C[i] > C[i - 1];
+        const bearOB = !isNaN(lp) && L[i] <= lp && L[i] >= ll && C[i] < C[i - 1];
+        const isBull = bullOB && lastState !== 1, isBear = bearOB && lastState !== -1;
+        if (isBull) { lastState = 1; marks.push({ bar: i, dir: 1 }); }
+        else if (isBear) { lastState = -1; marks.push({ bar: i, dir: -1 }); }
+      }
+
+      // 3. supply / demand zones from confirmed swing pivots
+      const a20 = atr20[i];
+      const ph = pivotAt(H, i, sw, true), pl = pivotAt(L, i, sw, false);
+      const mkZone = (type, c) => {
+        if (isNaN(a20)) return;
+        const last = type === 'Supply' ? lastSupply : lastDemand;
+        if (i - last < minDist) return;
+        let top = H[c], bot = L[c];
+        const mid = (top + bot) / 2;
+        let zh = top - bot;
+        if (zh < a20) { top = mid + a20 / 2; bot = mid - a20 / 2; zh = a20; }   // forced height = 1 x ATR20
+        if (zh > a20) { top = mid + a20 / 2; bot = mid - a20 / 2; zh = a20; }   // capped at 1 x ATR20
+        let merged = false;
+        for (let k = zones.length - 1; k >= Math.max(0, zones.length - 10); k--) {
+          const z = zones[k];
+          if (z.type === type && !z.broken && top >= z.bottom && bot <= z.top) {
+            z.top = Math.max(top, z.top); z.bottom = Math.min(bot, z.bottom); merged = true; break;
+          }
+        }
+        if (!merged) {
+          zones.push({ type, top, bottom: bot, startBar: c, retests: 0, broken: false, brokenBar: null, counted: false });
+          if (type === 'Supply') lastSupply = i; else lastDemand = i;
+          if (zones.length > maxZones * 4) zones.shift();
+        }
+      };
+      if (!isNaN(ph)) mkZone('Supply', i - sw);
+      if (!isNaN(pl)) mkZone('Demand', i - sw);
+
+      for (const z of zones) {
+        if (z.broken) continue;
+        const inZ = H[i] >= z.bottom && L[i] <= z.top;
+        if (inZ && !z.counted) { z.retests++; z.counted = true; } else if (!inZ) z.counted = false;
+        if (z.type === 'Supply' ? C[i] > z.top : C[i] < z.bottom) { z.broken = true; z.brokenBar = i; }
+      }
+
+      // 4. signal: previous bar was a local extreme inside an active zone
+      if (i >= 1 && !isNaN(atrS[i])) {
+        const h = winMax(H, i, lenZ), hp = winMax(H, i - 1, lenZ), l = winMin(L, i, lenZ), lp = winMin(L, i - 1, lenZ);
+        const highPivot = !isNaN(hp) && H[i - 1] === hp && H[i] < h;
+        const lowPivot = !isNaN(lp) && L[i - 1] === lp && L[i] > l;
+        const add = (dir) => {
+          const entry = C[i - 1], sl = dir === 1 ? L[i - 1] : H[i - 1], a = atrS[i];
+          trades.push({ dir, bar: i, pivotBar: i - 1, time: T[i], entry, sl, atr: a,
+            tp1: entry + dir * a * o.obTp1, tp2: entry + dir * a * o.obTp2,
+            stage: 0, done: false, result: null, closeBar: null });
+          cnt.fired++;
+        };
+        if (highPivot && inZone('Supply', h)) add(-1);
+        if (lowPivot && inZone('Demand', l)) add(1);
+      }
+    }
+
+    const last = n - 1, px = C[last];
+    const active = zones.filter(z => !z.broken && (last - z.startBar) <= 1000);
+    const pick = (type) => active.filter(z => z.type === type).slice(-maxZones);
+    const supplyZ = pick('Supply'), demandZ = pick('Demand');
+    const above = supplyZ.filter(z => z.bottom > px).sort((a, b) => a.bottom - b.bottom)[0] || null;
+    const below = demandZ.filter(z => z.top < px).sort((a, b) => b.top - a.top)[0] || null;
+    return {
+      kind: 'ob', n, lastTime: T[last], lastClose: px, atr: atrS[last], candles,
+      zones, activeZones: supplyZ.concat(demandZ), trades, marks, counters: cnt,
+      pressure: { bull: bullP.slice(-showLast), bear: bearP.slice(-showLast) },
+      ctx: { inSupply: supplyZ.some(z => px >= z.bottom && px <= z.top), inDemand: demandZ.some(z => px >= z.bottom && px <= z.top),
+        nearSupply: above, nearDemand: below, nSupply: supplyZ.length, nDemand: demandZ.length }
+    };
+  }
+
+  const api = { run, runICT, runOB, DEFAULTS, SETUPS, ORB_PRESETS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GBB = api;
 })(typeof window !== 'undefined' ? window : globalThis);
