@@ -166,7 +166,6 @@
           ${kind === 'scalp' ? `<span>RSI <b>${num(fmt(r.rsi, 1))}</b></span>` : ''}
         </div>
       </section>
-      <section class="panel"><h2>الشارت <button class="gl" id="goLatest" hidden>الأحدث ◂</button></h2><canvas id="cv"></canvas><div class="note" style="padding:8px 0 0">اسحب للتنقل · بإصبعين للتكبير · نقرتان للرجوع لآخر شمعة</div></section>
       ${kind === 'ict' ? ictCard(r) + ictStatsCard(r) : kind === 'ob' ? obCard(r) + obZonesCard(r) + obStatsCard(r) : tradeCard(r) + setupsCard(r)}
       <div class="note">آخر شمعة مغلقة: ${num(fmtTime(r.lastTime))} — يتحدّث تلقائياً كل 3 دقائق.<br>
       المصدر: ${S.source === 'twelve' ? 'Twelve Data (سعر الذهب الفوري)' : 'Yahoo (عقود الذهب الآجلة GC=F — قد يختلف السعر عن الفوري بعدة دولارات)'}.<br>
@@ -649,6 +648,60 @@
     if (S.candles && S.settings.twelveKey === S.keyUsed) { analyze(); render(); } else load();
   }
 
+
+  // ── TradingView: الشارت الرئيسي (بدل شارت التطبيق) ─────────────────────────
+  const TV_SYMBOLS = [['OANDA:XAUUSD', 'OANDA'], ['TVC:GOLD', 'TVC']];
+  const TV_INT = { '1m': '1', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '240', '1d': 'D' };
+  const tvState = { sym: TV_SYMBOLS[0][0] };
+
+  function setupTV() {
+    const st = document.createElement('style');
+    st.textContent = `
+      #tvPanel h2{display:flex;justify-content:space-between;align-items:center}
+      #tvPanel .tvsyms{display:flex;gap:4px}
+      #tvPanel .tvsyms button{padding:4px 10px;border-radius:7px;background:var(--surface);color:var(--muted);font-size:12px;font-weight:600}
+      #tvPanel .tvsyms button.on{background:var(--raised);color:var(--text)}
+      #tvWrap{height:52vh;min-height:320px;max-height:480px;border-radius:8px;overflow:hidden;background:var(--surface)}`;
+    document.head.appendChild(st);
+    const panel = document.createElement('section');
+    panel.className = 'panel'; panel.id = 'tvPanel';
+    panel.innerHTML = `<h2><span>الشارت — TradingView</span>
+      <span class="tvsyms" id="tvSyms">${TV_SYMBOLS.map((x, k) => `<button data-s="${x[0]}" class="${k === 0 ? 'on' : ''}">${x[1]}</button>`).join('')}</span></h2>
+      <div id="tvWrap"></div>`;
+    const m = $('main');
+    m.parentNode.insertBefore(panel, m);
+    $('tvSyms').addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      tvState.sym = b.dataset.s;
+      [...$('tvSyms').children].forEach(x => x.classList.toggle('on', x === b));
+      mountTV();
+    });
+    mountTV();
+  }
+
+  // يُعاد بناؤه فقط عند تغيير الفريم أو الرمز (وليس عند تحديث البيانات)
+  function mountTV() {
+    const wrap = $('tvWrap'); if (!wrap) return;
+    wrap.innerHTML = '';
+    const c = document.createElement('div');
+    c.className = 'tradingview-widget-container'; c.style.cssText = 'height:100%;width:100%';
+    const w = document.createElement('div');
+    w.className = 'tradingview-widget-container__widget'; w.style.cssText = 'height:100%;width:100%';
+    c.appendChild(w);
+    const sc = document.createElement('script');
+    sc.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+    sc.async = true;
+    sc.onerror = () => { wrap.innerHTML = '<div class="err">تعذّر تحميل TradingView. تأكد من الإنترنت.</div>'; };
+    sc.innerHTML = JSON.stringify({
+      autosize: true, symbol: tvState.sym, interval: TV_INT[S.tf] || '15', timezone: 'Etc/UTC',
+      theme: 'dark', style: '1', locale: 'en', backgroundColor: '#0D1B22',
+      hide_side_toolbar: true, allow_symbol_change: false, save_image: false, calendar: false,
+      support_host: 'https://www.tradingview.com'
+    });
+    c.appendChild(sc);
+    wrap.appendChild(c);
+  }
+
   // ── wiring ──────────────────────────────────────────────────────────────
   function seg(id, key) {
     $(id).addEventListener('click', (e) => {
@@ -661,17 +714,18 @@
         S.tf = S.tfBy[S.strat];
         buildTfSeg();
         saveStrat();
-        if (S.tf !== prevTf) { S.candles = null; S.result = null; render(); load(); }   // فريم مختلف → بيانات جديدة
+        if (S.tf !== prevTf) { S.candles = null; S.result = null; mountTV(); render(); load(); }   // فريم مختلف → بيانات جديدة
         else if (S.candles) { analyze(); render(); } else { S.result = null; render(); load(); }
       } else {
         S.tf = b.dataset.v;
         S.tfBy[S.strat] = S.tf; saveTfBy();
         [...$(id).children].forEach(x => x.classList.toggle('on', x === b));
-        S.candles = null; S.result = null; render(); load();   // new timeframe → new data
+        S.candles = null; S.result = null; mountTV(); render(); load();   // new timeframe → new data
       }
     });
   }
   buildTfSeg();
+  setupTV();
   seg('stratSeg', 'strat'); seg('tfSeg', 'tf');
   [...$('stratSeg').children].forEach(x => x.classList.toggle('on', x.dataset.v === S.strat));
   $('btnRefresh').onclick = load;
