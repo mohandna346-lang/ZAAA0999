@@ -74,6 +74,22 @@
     throw new Error(lastErr);
   }
 
+  // مصدر بدون مفتاح: Binance (PAXG = ذهب مرمّز يتبع سعر الذهب الفوري). كل الفريمات مدعومة مباشرة.
+  const BN_INT = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h', '1d': '1d' };
+  const BN_HOSTS = ['https://api.binance.com', 'https://api1.binance.com', 'https://api2.binance.com', 'https://data-api.binance.vision'];
+  async function fetchBinance(tf) {
+    let lastErr = 'تعذّر الاتصال بـ Binance';
+    for (const h of BN_HOSTS) {
+      try {
+        const r = await fetch(`${h}/api/v3/klines?symbol=PAXGUSDT&interval=${BN_INT[tf]}&limit=1000`);
+        const j = typeof r.json === 'function' ? await r.json() : r.data;
+        if (!Array.isArray(j) || !j.length) { if (j && j.msg) lastErr = j.msg; continue; }
+        return j.map(k => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
+      } catch (e) { /* جرّب المضيف التالي */ }
+    }
+    throw new Error(lastErr);
+  }
+
   function aggregate(c, size) {
     const out = []; let cur = null;
     for (const k of c) {
@@ -108,12 +124,17 @@
     $('btnRefresh').classList.add('spin');
     try {
       const key = (S.settings.twelveKey || '').trim();
-      S.source = key ? 'twelve' : 'yahoo';
-      const candles = key ? await fetchGold(S.tf, key) : await fetchYahoo(S.tf);
+      let candles;
+      if (key) { S.source = 'twelve'; candles = await fetchGold(S.tf, key); }
+      else {
+        try { candles = await fetchBinance(S.tf); S.source = 'binance'; }
+        catch (e) { candles = await fetchYahoo(S.tf); S.source = 'yahoo'; }   // احتياط إذا Binance محجوب
+      }
       // drop the candle that is still forming
       if (candles.length && candles[candles.length - 1].t + TF_MS[S.tf] > Date.now()) candles.pop();
       if (candles.length < 120) throw new Error('عدد الشموع غير كافٍ للتحليل');
       S.candles = candles; S.keyUsed = S.settings.twelveKey;
+      if (S.source === 'binance') startLive(); else { stopLive(); S.live = null; }
       analyze();
     } catch (e) {
       if (e.message !== 'NOKEY') { S.error = e.message || String(e); }
@@ -171,7 +192,7 @@
       ${S.chartMode === 'app' ? `<section class="panel"><h2>شارت الصفقات <button class="gl" id="goLatest" hidden>الأحدث ◂</button></h2><canvas id="cv"></canvas><div class="note" style="padding:8px 0 0">اسحب للتنقل · بإصبعين للتكبير · نقرتان للرجوع لآخر شمعة</div></section>` : ''}
       ${kind === 'ict' ? ictCard(r) + ictStatsCard(r) : kind === 'ob' ? obCard(r) + obZonesCard(r) + obStatsCard(r) : tradeCard(r) + setupsCard(r)}
       <div class="note">آخر شمعة مغلقة: ${num(fmtTime(r.lastTime))} — يتحدّث تلقائياً كل 3 دقائق.<br>
-      المصدر: ${S.source === 'twelve' ? 'Twelve Data (سعر الذهب الفوري)' : 'Yahoo (عقود الذهب الآجلة GC=F — قد يختلف السعر عن الفوري بعدة دولارات)'}.<br>
+      المصدر: ${S.source === 'twelve' ? 'Twelve Data (سعر الذهب الفوري)' : S.source === 'binance' ? 'Binance — PAXG مباشر (ذهب مرمّز يتبع الفوري وقد يختلف بعدة دولارات)' : 'Yahoo (عقود الذهب الآجلة GC=F — قد يختلف السعر عن الفوري بعدة دولارات)'}.<br>
       الأرقام تحليل آلي لاستراتيجية محددة وليست نصيحة مالية. النسب محسوبة على آخر ${r.n} شمعة فقط.${kind === 'scalp' ? ' «ستوب» تعني ضرب الوقف قبل الوصول إلى TP1.' : ''}</div>`;
     }
     m.innerHTML = html;
@@ -589,7 +610,7 @@
       <h3>الإعدادات</h3>
       <h4>بيانات الذهب (XAU/USD)</h4>
       <div class="f"><label for="twKey">مفتاح Twelve Data</label><input type="text" id="twKey" value="${s.twelveKey || ''}" placeholder="API key" autocomplete="off"></div>
-      <div class="hint">اختياري. بدون مفتاح يستخدم التطبيق Yahoo تلقائياً. أضف المفتاح لو بدك السعر الفوري XAU/USD.</div>
+      <div class="hint">اختياري ولا تحتاجه. بدون مفتاح يستخدم التطبيق بث Binance المباشر، وYahoo كاحتياط. أضف المفتاح فقط لو بدك السعر الفوري XAU/USD.</div>
       <h4>استراتيجية OB (مناطق العرض والطلب)</h4>
       ${numF('obSwingLen', 'حساسية السوينغ للمناطق', s.obSwingLen, '1', 'أعلى = مناطق أقل وأقوى.')}
       ${numF('obMinDist', 'أقل مسافة بين المناطق (شمعة)', s.obMinDist, '1')}
@@ -730,6 +751,43 @@
     wrap.appendChild(c);
   }
 
+  // ── بث مباشر: الشمعة الحالية تتحرك لحظياً (Binance WebSocket) ────────────────
+  const LIVE = { ws: null, iv: null, retry: 0, timer: 0, want: false, reloadT: 0, hostIdx: 0 };
+  const WS_HOSTS = ['wss://stream.binance.com:9443/ws/', 'wss://data-stream.binance.vision/ws/'];
+  function stopLive() {
+    LIVE.want = false; clearTimeout(LIVE.timer);
+    if (LIVE.ws) { try { LIVE.ws.onclose = null; LIVE.ws.close(); } catch (e) {} LIVE.ws = null; }
+    LIVE.iv = null;
+  }
+  function startLive() {
+    const iv = BN_INT[S.tf];
+    if (LIVE.ws && LIVE.iv === iv && LIVE.ws.readyState <= 1) { LIVE.want = true; return; }
+    stopLive(); LIVE.want = true; LIVE.iv = iv; S.live = null;
+    openLive();
+  }
+  function openLive() {
+    if (!LIVE.want || typeof WebSocket === 'undefined') return;
+    let ws;
+    try { ws = new WebSocket(WS_HOSTS[LIVE.hostIdx % WS_HOSTS.length] + 'paxgusdt@kline_' + LIVE.iv); } catch (e) { return; }
+    LIVE.ws = ws;
+    ws.onopen = () => { LIVE.retry = 0; };
+    ws.onmessage = (ev) => { try { onTick(JSON.parse(ev.data)); } catch (e) {} };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    ws.onclose = () => {
+      if (!LIVE.want || LIVE.ws !== ws) return;
+      LIVE.hostIdx++;
+      LIVE.timer = setTimeout(openLive, Math.min(15000, 2000 * ++LIVE.retry));
+    };
+  }
+  function onTick(m) {
+    const k = m && m.k; if (!k || k.i !== LIVE.iv) return;
+    S.live = { t: +k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v };
+    const px = $('px'); if (px) px.innerHTML = num(fmt(S.live.c, 2));
+    if (S.chartMode === 'app') redraw();
+    // عند إغلاق الشمعة: أعد التحميل ليُعاد تحليل الاستراتيجية على الشمعة المغلقة
+    if (k.x && !LIVE.reloadT) LIVE.reloadT = setTimeout(() => { LIVE.reloadT = 0; if (!S.loading) load(); }, 2000);
+  }
+
   // ── wiring ──────────────────────────────────────────────────────────────
   function seg(id, key) {
     $(id).addEventListener('click', (e) => {
@@ -765,6 +823,10 @@
     if (document.hidden) return;
     if (Date.now() - S.lastLoad >= 180000) load();
   }, 15000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.lastLoad >= 180000) load(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { stopLive(); return; }
+    if (S.source === 'binance' && S.candles) startLive();
+    if (Date.now() - S.lastLoad >= 180000) load();
+  });
   load();
 })();
