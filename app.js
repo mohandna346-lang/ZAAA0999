@@ -1,17 +1,36 @@
 (function () {
   const { SETUPS, DEFAULTS } = window.GBB;
   const LS_KEY = 'gbb_settings_v1';
-  const TF_MS = { '15m': 900000, '1h': 3600000, '4h': 14400000 };
-  const TD_INT = { '15m': '15min', '1h': '1h', '4h': '4h' };
+  const TF_MS = { '1m': 60000, '5m': 300000, '15m': 900000, '30m': 1800000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
+  const TD_INT = { '1m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '1h': '1h', '4h': '4h', '1d': '1day' };
+  // كل استراتيجية لها فريمات خاصة بها فقط
+  const TF_SETS = { scalp: ['1m', '5m', '15m', '30m', '1h'], ict: ['4h', '1d'], ob: ['4h', '1d'] };
+  const TF_DEFAULT = { scalp: '15m', ict: '4h', ob: '4h' };
+  const TF_LABEL = { '1m': '1 د', '5m': '5 د', '15m': '15 د', '30m': '30 د', '1h': 'ساعة', '4h': '4 ساعات', '1d': 'يومي' };
+  const TF_KEY = 'gbb_tf_v1';
 
   const STRAT_KEY = 'gbb_strategy_v1';
-  const S = { strat: loadStrat(), tf: '1h', settings: loadSettings(), candles: null, result: null, error: null,
+  const S = { strat: loadStrat(), tf: '15m', settings: loadSettings(), candles: null, result: null, error: null,
     loading: false, noKey: false, live: null, view: { n: 90, off: 0 }, lastLoad: 0 };
+  S.tfBy = loadTfBy();
+  S.tf = S.tfBy[S.strat];
 
   function loadStrat() {
     try { const v = localStorage.getItem(STRAT_KEY); return v === 'ict' || v === 'ob' ? v : 'scalp'; } catch (e) { return 'scalp'; }
   }
   function saveStrat() { try { localStorage.setItem(STRAT_KEY, S.strat); } catch (e) {} }
+  function loadTfBy() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(TF_KEY) || '{}') || {}; } catch (e) {}
+    const out = {};
+    Object.keys(TF_SETS).forEach(k => { out[k] = TF_SETS[k].includes(saved[k]) ? saved[k] : TF_DEFAULT[k]; });
+    return out;
+  }
+  function saveTfBy() { try { localStorage.setItem(TF_KEY, JSON.stringify(S.tfBy)); } catch (e) {} }
+  function buildTfSeg() {
+    $('tfSeg').innerHTML = TF_SETS[S.strat].map(v =>
+      `<button data-v="${v}" class="${v === S.tf ? 'on' : ''}">${TF_LABEL[v]}</button>`).join('');
+  }
 
   function loadSettings() {
     try { return Object.assign({}, DEFAULTS, { twelveKey: '' }, JSON.parse(localStorage.getItem(LS_KEY) || '{}')); }
@@ -28,7 +47,8 @@
   // ── data ────────────────────────────────────────────────────────────────
   // Free gold data with no key: Yahoo Finance (COMEX gold futures GC=F).
   // Yahoo has no 4h interval, so 4h candles are built from hourly ones.
-  const Y_CFG = { '15m': ['15m', '30d'], '1h': ['60m', '60d'], '4h': ['60m', '180d'] };
+  const Y_CFG = { '1m': ['1m', '5d'], '5m': ['5m', '30d'], '15m': ['15m', '30d'], '30m': ['30m', '60d'],
+    '1h': ['60m', '60d'], '4h': ['60m', '180d'], '1d': ['1d', '2y'] };
   async function fetchYahoo(tf) {
     const [iv, range] = Y_CFG[tf];
     const hosts = ['query1', 'query2'];
@@ -633,17 +653,25 @@
   function seg(id, key) {
     $(id).addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
-      S[key] = b.dataset.v;
-      [...$(id).children].forEach(x => x.classList.toggle('on', x === b));
       S.view = { n: 90, off: 0 };
       if (key === 'strat') {
+        const prevTf = S.tf;
+        S.strat = b.dataset.v;
+        [...$(id).children].forEach(x => x.classList.toggle('on', x === b));
+        S.tf = S.tfBy[S.strat];
+        buildTfSeg();
         saveStrat();
-        if (S.candles) { analyze(); render(); } else { S.result = null; render(); load(); }
+        if (S.tf !== prevTf) { S.candles = null; S.result = null; render(); load(); }   // فريم مختلف → بيانات جديدة
+        else if (S.candles) { analyze(); render(); } else { S.result = null; render(); load(); }
       } else {
+        S.tf = b.dataset.v;
+        S.tfBy[S.strat] = S.tf; saveTfBy();
+        [...$(id).children].forEach(x => x.classList.toggle('on', x === b));
         S.candles = null; S.result = null; render(); load();   // new timeframe → new data
       }
     });
   }
+  buildTfSeg();
   seg('stratSeg', 'strat'); seg('tfSeg', 'tf');
   [...$('stratSeg').children].forEach(x => x.classList.toggle('on', x.dataset.v === S.strat));
   $('btnRefresh').onclick = load;
