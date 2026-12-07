@@ -8,12 +8,14 @@
   const TF_DEFAULT = { scalp: '15m', ict: '4h', ob: '4h' };
   const TF_LABEL = { '1m': '1 د', '5m': '5 د', '15m': '15 د', '30m': '30 د', '1h': 'ساعة', '4h': '4 ساعات', '1d': 'يومي' };
   const TF_KEY = 'gbb_tf_v1';
+  const MODE_KEY = 'gbb_chartmode_v1';
 
   const STRAT_KEY = 'gbb_strategy_v1';
   const S = { strat: loadStrat(), tf: '15m', settings: loadSettings(), candles: null, result: null, error: null,
     loading: false, noKey: false, live: null, view: { n: 90, off: 0 }, lastLoad: 0 };
   S.tfBy = loadTfBy();
   S.tf = S.tfBy[S.strat];
+  S.chartMode = loadChartMode();
 
   function loadStrat() {
     try { const v = localStorage.getItem(STRAT_KEY); return v === 'ict' || v === 'ob' ? v : 'scalp'; } catch (e) { return 'scalp'; }
@@ -166,6 +168,7 @@
           ${kind === 'scalp' ? `<span>RSI <b>${num(fmt(r.rsi, 1))}</b></span>` : ''}
         </div>
       </section>
+      ${S.chartMode === 'app' ? `<section class="panel"><h2>شارت الصفقات <button class="gl" id="goLatest" hidden>الأحدث ◂</button></h2><canvas id="cv"></canvas><div class="note" style="padding:8px 0 0">اسحب للتنقل · بإصبعين للتكبير · نقرتان للرجوع لآخر شمعة</div></section>` : ''}
       ${kind === 'ict' ? ictCard(r) + ictStatsCard(r) : kind === 'ob' ? obCard(r) + obZonesCard(r) + obStatsCard(r) : tradeCard(r) + setupsCard(r)}
       <div class="note">آخر شمعة مغلقة: ${num(fmtTime(r.lastTime))} — يتحدّث تلقائياً كل 3 دقائق.<br>
       المصدر: ${S.source === 'twelve' ? 'Twelve Data (سعر الذهب الفوري)' : 'Yahoo (عقود الذهب الآجلة GC=F — قد يختلف السعر عن الفوري بعدة دولارات)'}.<br>
@@ -649,10 +652,14 @@
   }
 
 
-  // ── TradingView: الشارت الرئيسي (بدل شارت التطبيق) ─────────────────────────
+  // ── الشارت: TradingView أو شارت الصفقات (مناطق + دخول + أهداف) ───────────────
   const TV_SYMBOLS = [['OANDA:XAUUSD', 'OANDA'], ['TVC:GOLD', 'TVC']];
   const TV_INT = { '1m': '1', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '240', '1d': 'D' };
-  const tvState = { sym: TV_SYMBOLS[0][0] };
+  const tvState = { sym: TV_SYMBOLS[0][0], dirty: true };
+
+  function loadChartMode() {
+    try { return localStorage.getItem(MODE_KEY) === 'app' ? 'app' : 'tv'; } catch (e) { return 'tv'; }
+  }
 
   function setupTV() {
     const st = document.createElement('style');
@@ -661,12 +668,14 @@
       #tvPanel .tvsyms{display:flex;gap:4px}
       #tvPanel .tvsyms button{padding:4px 10px;border-radius:7px;background:var(--surface);color:var(--muted);font-size:12px;font-weight:600}
       #tvPanel .tvsyms button.on{background:var(--raised);color:var(--text)}
+      #tvSyms{margin-bottom:6px}
       #tvWrap{height:52vh;min-height:320px;max-height:480px;border-radius:8px;overflow:hidden;background:var(--surface)}`;
     document.head.appendChild(st);
     const panel = document.createElement('section');
     panel.className = 'panel'; panel.id = 'tvPanel';
-    panel.innerHTML = `<h2><span>الشارت — TradingView</span>
-      <span class="tvsyms" id="tvSyms">${TV_SYMBOLS.map((x, k) => `<button data-s="${x[0]}" class="${k === 0 ? 'on' : ''}">${x[1]}</button>`).join('')}</span></h2>
+    panel.innerHTML = `<h2><span>الشارت</span>
+      <span class="tvsyms" id="tvMode"><button data-m="tv">TradingView</button><button data-m="app">الصفقات</button></span></h2>
+      <div class="tvsyms" id="tvSyms">${TV_SYMBOLS.map((x, k) => `<button data-s="${x[0]}" class="${k === 0 ? 'on' : ''}">${x[1]}</button>`).join('')}</div>
       <div id="tvWrap"></div>`;
     const m = $('main');
     m.parentNode.insertBefore(panel, m);
@@ -676,12 +685,31 @@
       [...$('tvSyms').children].forEach(x => x.classList.toggle('on', x === b));
       mountTV();
     });
-    mountTV();
+    $('tvMode').addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b || b.dataset.m === S.chartMode) return;
+      S.chartMode = b.dataset.m;
+      try { localStorage.setItem(MODE_KEY, S.chartMode); } catch (e2) {}
+      applyMode();
+      render();   // يظهر/يختفي شارت الصفقات
+    });
+    applyMode();
   }
 
-  // يُعاد بناؤه فقط عند تغيير الفريم أو الرمز (وليس عند تحديث البيانات)
-  function mountTV() {
+  function applyMode() {
+    const tv = S.chartMode === 'tv';
+    if ($('tvMode')) [...$('tvMode').children].forEach(x => x.classList.toggle('on', x.dataset.m === S.chartMode));
+    if ($('tvSyms')) $('tvSyms').style.display = tv ? '' : 'none';
+    if ($('tvWrap')) $('tvWrap').style.display = tv ? '' : 'none';
+    syncTV();
+  }
+
+  // يُعاد بناء ويدجت TradingView فقط عند تغيّر الفريم أو الرمز (وليس عند تحديث البيانات)
+  function mountTV() { tvState.dirty = true; syncTV(); }
+
+  function syncTV() {
+    if (S.chartMode !== 'tv' || !tvState.dirty) return;
     const wrap = $('tvWrap'); if (!wrap) return;
+    tvState.dirty = false;
     wrap.innerHTML = '';
     const c = document.createElement('div');
     c.className = 'tradingview-widget-container'; c.style.cssText = 'height:100%;width:100%';
