@@ -11,11 +11,20 @@
   const MODE_KEY = 'gbb_chartmode_v1';
 
   const STRAT_KEY = 'gbb_strategy_v1';
+  const SYMS = {
+    XAU: { name: 'الذهب XAU/USD', short: 'الذهب', dec: 2, bn: 'PAXGUSDT', yh: 'GC=F', td: 'XAU/USD', order: ['bn', 'yh'] },
+    BTC: { name: 'Bitcoin BTC/USD', short: 'BTC', dec: 2, bn: 'BTCUSDT', yh: 'BTC-USD', td: 'BTC/USD', order: ['bn', 'yh'] },
+    EUR: { name: 'EUR/USD', short: 'EUR/USD', dec: 5, bn: 'EURUSDT', yh: 'EURUSD=X', td: 'EUR/USD', order: ['yh', 'bn'] },
+    GBP: { name: 'GBP/USD', short: 'GBP/USD', dec: 5, bn: 'GBPUSDT', yh: 'GBPUSD=X', td: 'GBP/USD', order: ['yh', 'bn'] }
+  };
+  const SYM_KEY = 'gbb_sym_v1';
+  function loadSym() { try { const v = localStorage.getItem(SYM_KEY); return SYMS[v] ? v : 'XAU'; } catch (e) { return 'XAU'; } }
+
   const S = { strat: loadStrat(), tf: '15m', settings: loadSettings(), candles: null, result: null, error: null,
     loading: false, noKey: false, live: null, view: { n: 90, off: 0 }, lastLoad: 0 };
   S.tfBy = loadTfBy();
   S.tf = S.tfBy[S.strat];
-  S.chartMode = loadChartMode();
+  S.sym = loadSym(); S.dec = SYMS[S.sym].dec; S.scan = null; S.cache = {};
 
   function loadStrat() {
     try { const v = localStorage.getItem(STRAT_KEY); return v === 'ict' || v === 'ob' ? v : 'scalp'; } catch (e) { return 'scalp'; }
@@ -41,23 +50,26 @@
   function saveSettings() { try { localStorage.setItem(LS_KEY, JSON.stringify(S.settings)); } catch (e) {} }
 
   const $ = (id) => document.getElementById(id);
-  const fmt = (x, d = 2) => (x === undefined || x === null || isNaN(x)) ? '—'
+  const fmt = (x, d = S.dec) => (x === undefined || x === null || isNaN(x)) ? '—'
     : Number(x).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
   const fmtTime = (t) => new Date(t).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
   const num = (s) => `<span class="num">${s}</span>`;
 
-  // ── data ────────────────────────────────────────────────────────────────
-  // Free gold data with no key: Yahoo Finance (COMEX gold futures GC=F).
+  // ── الأزواج ─────────────────────────────────────────────────────────────
+  const TF_FULL = { '1m': 'فريم 1 دقيقة', '5m': 'فريم 5 دقائق', '15m': 'فريم 15 دقيقة', '30m': 'فريم 30 دقيقة', '1h': 'فريم ساعة', '4h': 'فريم 4 ساعات', '1d': 'فريم يومي' };
+  const STRAT_NAME = { scalp: 'السكالب', ict: 'ICT', ob: 'OB' };
+  const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // ── data (كلها مجانية وبدون مفتاح: Binance و Yahoo) ──────────────────────────
   // Yahoo has no 4h interval, so 4h candles are built from hourly ones.
   const Y_CFG = { '1m': ['1m', '5d'], '5m': ['5m', '30d'], '15m': ['15m', '30d'], '30m': ['30m', '60d'],
     '1h': ['60m', '60d'], '4h': ['60m', '180d'], '1d': ['1d', '2y'] };
-  async function fetchYahoo(tf) {
+  async function fetchYahoo(sym, tf) {
     const [iv, range] = Y_CFG[tf];
-    const hosts = ['query1', 'query2'];
-    let lastErr = 'تعذّر تحميل بيانات الذهب — تأكد من الإنترنت';
-    for (const h of hosts) {
+    let lastErr = 'تعذّر تحميل البيانات — تأكد من الإنترنت';
+    for (const h of ['query1', 'query2']) {
       try {
-        const url = `https://${h}.finance.yahoo.com/v8/finance/chart/GC%3DF?interval=${iv}&range=${range}&includePrePost=false`;
+        const url = `https://${h}.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(SYMS[sym].yh)}?interval=${iv}&range=${range}&includePrePost=false`;
         const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', 'Accept': 'application/json' } });
         const j = typeof r.json === 'function' ? await r.json() : r.data;
         const res = j && j.chart && j.chart.result && j.chart.result[0];
@@ -74,14 +86,13 @@
     throw new Error(lastErr);
   }
 
-  // مصدر بدون مفتاح: Binance (PAXG = ذهب مرمّز يتبع سعر الذهب الفوري). كل الفريمات مدعومة مباشرة.
   const BN_INT = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h', '1d': '1d' };
   const BN_HOSTS = ['https://api.binance.com', 'https://api1.binance.com', 'https://api2.binance.com', 'https://data-api.binance.vision'];
-  async function fetchBinance(tf) {
+  async function fetchBinance(sym, tf) {
     let lastErr = 'تعذّر الاتصال بـ Binance';
     for (const h of BN_HOSTS) {
       try {
-        const r = await fetch(`${h}/api/v3/klines?symbol=PAXGUSDT&interval=${BN_INT[tf]}&limit=1000`);
+        const r = await fetch(`${h}/api/v3/klines?symbol=${SYMS[sym].bn}&interval=${BN_INT[tf]}&limit=1000`);
         const j = typeof r.json === 'function' ? await r.json() : r.data;
         if (!Array.isArray(j) || !j.length) { if (j && j.msg) lastErr = j.msg; continue; }
         return j.map(k => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
@@ -100,47 +111,96 @@
     return out;
   }
 
-  async function fetchGold(interval, key) {
-    const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${TD_INT[interval]}` +
+  // احتياط اختياري فقط (إذا أدخلت مفتاح Twelve Data وفشلت المصادر المجانية)
+  async function fetchTwelve(sym, interval, key) {
+    const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(SYMS[sym].td)}&interval=${TD_INT[interval]}` +
       `&outputsize=1000&timezone=UTC&order=ASC&apikey=${encodeURIComponent(key)}`;
     const r = await fetch(url);
-    const j = await r.json();
-    if (j.status === 'error' || !Array.isArray(j.values)) throw new Error(j.message || 'خطأ من Twelve Data');
+    const j = typeof r.json === 'function' ? await r.json() : r.data;
+    if (!j || j.status === 'error' || !Array.isArray(j.values)) throw new Error((j && j.message) || 'خطأ من Twelve Data');
     return j.values.map(v => ({
       t: Date.parse(v.datetime.length > 10 ? v.datetime.replace(' ', 'T') + 'Z' : v.datetime + 'T00:00:00Z'),
       o: +v.open, h: +v.high, l: +v.low, c: +v.close, v: v.volume !== undefined ? +v.volume : NaN
     })).sort((a, b) => a.t - b.t);
   }
 
-  function analyze() {
-    const c = S.candles;
-    S.result = S.strat === 'ict' ? window.GBB.runICT(c, S.settings) : S.strat === 'ob' ? window.GBB.runOB(c, S.settings) : window.GBB.run(c, S.settings);
-    S.result.fetchedAt = Date.now();
+  async function getCandles(sym, tf) {
+    const fns = { bn: fetchBinance, yh: fetchYahoo };
+    let lastErr = null;
+    for (const k of SYMS[sym].order) {
+      try { return { candles: await fns[k](sym, tf), source: k }; } catch (e) { lastErr = e; }
+    }
+    const key = (S.settings.twelveKey || '').trim();
+    if (key) { try { return { candles: await fetchTwelve(sym, tf, key), source: 'td' }; } catch (e) { lastErr = e; } }
+    throw lastErr || new Error('تعذّر تحميل البيانات');
+  }
+
+  // ── الفحص: كل فريمات الاستراتيجية المختارة على الزوج المختار ───────────────────
+  function runStrategy(c, strat) {
+    const r = strat === 'ict' ? window.GBB.runICT(c, S.settings) : strat === 'ob' ? window.GBB.runOB(c, S.settings) : window.GBB.run(c, S.settings);
+    r.fetchedAt = Date.now();
+    return r;
+  }
+
+  // يحوّل نتيجة أي استراتيجية إلى صفقة نشطة موحّدة، أو null إذا لا توجد
+  function activeTrade(r, strat) {
+    if (strat === 'scalp') {
+      const t = r.openTrade; if (!t) return null;
+      return { dir: t.dir, name: SETUPS[t.sid].name, entry: t.entry, sl: t.stop,
+        tps: [[`TP1 (${S.settings.r1}R)`, t.t1, t.stage >= 1], [`TP2 (${S.settings.r2}R)`, t.t2, t.stage >= 2], [`TP3 (${S.settings.r3}R)`, t.t3, false]],
+        time: t.openTime, age: r.n - 1 - t.openBar, status: 'مفتوحة', statusCol: 'var(--form)' };
+    }
+    if (strat === 'ict') {
+      const t = r.setups[r.setups.length - 1];
+      if (!t || !(t.status === 'pending' || t.status === 'open')) return null;
+      return { dir: t.dir, name: `ICT — جودة ${t.qual}/100`, entry: t.entry, sl: t.sl,
+        tps: [[`الهدف (${S.settings.ictRR}R)`, t.tp, false]],
+        time: t.time, status: ICT_STATUS[t.status], statusCol: ICT_COL[t.status] };
+    }
+    const t = r.trades[r.trades.length - 1];
+    if (!t || t.done) return null;
+    const st = obResult(t);
+    return { dir: t.dir, name: t.dir === 1 ? 'OB — منطقة طلب' : 'OB — منطقة عرض', entry: t.entry, sl: t.sl,
+      tps: [[`TP1 (${S.settings.obTp1}×ATR)`, t.tp1, t.stage >= 1], [`TP2 (${S.settings.obTp2}×ATR)`, t.tp2, t.stage >= 2]],
+      time: t.time, age: r.n - 1 - t.bar, status: st.txt, statusCol: st.col };
+  }
+
+  function buildRow(tf, candles, source, strat) {
+    const r = runStrategy(candles, strat);
+    return { tf, source, r, trade: activeTrade(r, strat) };
   }
 
   async function load() {
     if (S.loading) return;
-    S.loading = true; S.error = null; S.noKey = false;
+    S.loading = true; S.error = null;
     $('btnRefresh').classList.add('spin');
-    try {
-      const key = (S.settings.twelveKey || '').trim();
-      let candles;
-      if (key) { S.source = 'twelve'; candles = await fetchGold(S.tf, key); }
-      else {
-        try { candles = await fetchBinance(S.tf); S.source = 'binance'; }
-        catch (e) { candles = await fetchYahoo(S.tf); S.source = 'yahoo'; }   // احتياط إذا Binance محجوب
-      }
-      // drop the candle that is still forming
-      if (candles.length && candles[candles.length - 1].t + TF_MS[S.tf] > Date.now()) candles.pop();
-      if (candles.length < 120) throw new Error('عدد الشموع غير كافٍ للتحليل');
-      S.candles = candles; S.keyUsed = S.settings.twelveKey;
-      if (S.source === 'binance') startLive(); else { stopLive(); S.live = null; }
-      analyze();
-    } catch (e) {
-      if (e.message !== 'NOKEY') { S.error = e.message || String(e); }
-    }
+    const sym = S.sym, strat = S.strat;
+    const rows = await Promise.all(TF_SETS[strat].map(async (tf) => {
+      try {
+        const { candles, source } = await getCandles(sym, tf);
+        // drop the candle that is still forming
+        if (candles.length && candles[candles.length - 1].t + TF_MS[tf] > Date.now()) candles.pop();
+        if (candles.length < 120) throw new Error('عدد الشموع غير كافٍ للتحليل');
+        S.cache[sym + '|' + tf] = { candles, source };
+        return buildRow(tf, candles, source, strat);
+      } catch (e) { return { tf, error: e.message || String(e) }; }
+    }));
     S.loading = false; S.lastLoad = Date.now();
     $('btnRefresh').classList.remove('spin');
+    if (sym !== S.sym || strat !== S.strat) { load(); return; }   // غيّر المستخدم الاختيار أثناء التحميل
+    S.scan = { sym, strat, rows, at: Date.now() };
+    render();
+  }
+
+  // بعد تغيير الإعدادات: أعد التحليل على البيانات المحمّلة بدون إعادة تحميل
+  function rescan() {
+    const tfs = TF_SETS[S.strat];
+    if (!S.scan || !tfs.every(tf => S.cache[S.sym + '|' + tf])) { S.scan = null; render(); load(); return; }
+    const rows = tfs.map((tf) => {
+      const c = S.cache[S.sym + '|' + tf];
+      try { return buildRow(tf, c.candles, c.source, S.strat); } catch (e) { return { tf, error: e.message || String(e) }; }
+    });
+    S.scan = { sym: S.sym, strat: S.strat, rows, at: S.scan.at };
     render();
   }
 
@@ -165,39 +225,59 @@
   const STATE_TXT = { long: 'شراء ▲', short: 'بيع ▼', forming: 'قيد التشكّل', dormant: '—', off: 'مغلق' };
   const STATE_CLS = { long: 'long', short: 'short', forming: 'form', dormant: 'dormant', off: 'off' };
 
+  const SRC_TXT = { bn: (sym) => 'Binance ' + SYMS[sym].bn, yh: (sym) => 'Yahoo ' + SYMS[sym].yh, td: () => 'Twelve Data' };
+
+  function tradeRowCard(x) {
+    const t = x.trade, dirCol = t.dir === 1 ? 'var(--long)' : 'var(--short)';
+    const risk = Math.abs(t.entry - t.sl);
+    const tps = t.tps.map(([lbl, v, hit]) =>
+      `<span class="k" style="color:var(--long)">${lbl} ${hit ? '<span class="tick">✓</span>' : ''}</span><span></span><span class="v">${num(fmt(v))}</span>`).join('');
+    return `<section class="panel">
+      <h2>${TF_FULL[x.tf]} — ${t.dir === 1 ? 'شراء ▲' : 'بيع ▼'}</h2>
+      <div class="lv">
+        <span class="k"><span class="dot" style="background:${dirCol}"></span>${esc(t.name)}</span><span></span><span><span class="res" style="background:${t.statusCol || 'var(--form)'}">${esc(t.status)}</span></span>
+        <span class="k">وقت الإشارة</span><span></span><span class="v">${num(fmtTime(t.time))}${t.age !== undefined ? ' · منذ ' + t.age + ' شمعة' : ''}</span>
+        <span class="k">الدخول</span><span></span><span class="v">${num(fmt(t.entry))}</span>
+        <span class="k" style="color:var(--short)">وقف الخسارة</span><span></span><span class="v">${num(fmt(t.sl))}</span>
+        ${tps}
+        <span class="k">المخاطرة</span><span></span><span class="v">${num(fmt(risk))}</span>
+      </div></section>`;
+  }
+
   function render() {
     const m = $('main');
+    const sc = S.scan;
+    const cfg = SYMS[S.sym];
     let html = '';
-    if (S.noKey) {
-      html = `<div class="err">لعرض الذهب أضف مفتاح Twelve Data المجاني من الإعدادات.<br><button id="goSet">فتح الإعدادات</button></div>`;
-    } else if (S.error) {
-      html = `<div class="err">${S.error}<br><button id="retry">إعادة المحاولة</button></div>`;
-    }
-    const r = S.result;
-    if (!r && !S.error && !S.noKey) html = `<div class="loading">جاري تحميل البيانات…</div>`;
-    if (r && !S.noKey) {
-      const kind = r.kind;
-      const v = kind === 'ict' ? verdictICT(r) : kind === 'ob' ? verdictOB(r) : verdict(r);
-      const dec = 2;
-      html += `
-      <section class="hero ${v.cls}">
-        <div class="big">${v.big}</div>
-        <div class="sub">${v.sub}</div>
-        <div class="px">
-          <span>السعر <b id="px">${num(fmt(r.lastClose, dec))}</b></span>
-          <span>ATR <b>${num(fmt(r.atr, dec))}</b></span>
-          ${kind === 'scalp' ? `<span>RSI <b>${num(fmt(r.rsi, 1))}</b></span>` : ''}
-        </div>
-      </section>
-      ${S.chartMode === 'app' ? `<section class="panel"><h2>شارت الصفقات <button class="gl" id="goLatest" hidden>الأحدث ◂</button></h2><canvas id="cv"></canvas><div class="note" style="padding:8px 0 0">اسحب للتنقل · بإصبعين للتكبير · نقرتان للرجوع لآخر شمعة</div></section>` : ''}
-      ${kind === 'ict' ? ictCard(r) + ictStatsCard(r) : kind === 'ob' ? obCard(r) + obZonesCard(r) + obStatsCard(r) : tradeCard(r) + setupsCard(r)}
-      <div class="note">آخر شمعة مغلقة: ${num(fmtTime(r.lastTime))} — يتحدّث تلقائياً كل 3 دقائق.<br>
-      المصدر: ${S.source === 'twelve' ? 'Twelve Data (سعر الذهب الفوري)' : S.source === 'binance' ? 'Binance — PAXG مباشر (ذهب مرمّز يتبع الفوري وقد يختلف بعدة دولارات)' : 'Yahoo (عقود الذهب الآجلة GC=F — قد يختلف السعر عن الفوري بعدة دولارات)'}.<br>
-      الأرقام تحليل آلي لاستراتيجية محددة وليست نصيحة مالية. النسب محسوبة على آخر ${r.n} شمعة فقط.${kind === 'scalp' ? ' «ستوب» تعني ضرب الوقف قبل الوصول إلى TP1.' : ''}</div>`;
+    if (!sc) {
+      html = `<div class="loading">جاري فحص جميع الفريمات…</div>`;
+    } else {
+      const ok = sc.rows.filter(x => !x.error);
+      const found = sc.rows.filter(x => x.trade);
+      if (!ok.length) {
+        html = `<div class="err">${esc(sc.rows[0] && sc.rows[0].error || 'تعذّر تحميل البيانات')}<br><button id="retry">إعادة المحاولة</button></div>`;
+      } else {
+        const buys = found.filter(x => x.trade.dir === 1).length, sells = found.length - buys;
+        const cls = !found.length ? '' : (buys && !sells) ? 'long' : (sells && !buys) ? 'short' : 'form';
+        html += `<section class="hero ${cls}">
+          <div class="big">${found.length ? (found.length === 1 ? 'وُجدت صفقة واحدة' : 'وُجدت ' + found.length + ' صفقات') : 'لا توجد صفقات الآن'}</div>
+          <div class="sub">${cfg.name} — استراتيجية ${STRAT_NAME[sc.strat]} — فُحص ${ok.length} من ${sc.rows.length} فريمات</div>
+          <div class="px"><span>السعر <b>${num(fmt(ok[0].r.lastClose))}</b></span></div>
+        </section>`;
+        found.forEach(x => { html += tradeRowCard(x); });
+        const none = sc.rows.filter(x => !x.trade);
+        if (none.length) {
+          html += `<section class="panel"><h2>${found.length ? 'فريمات بلا صفقة' : 'نتيجة كل فريم'}</h2><div class="lv">` +
+            none.map(x => `<span class="k">${TF_FULL[x.tf]}</span><span></span><span class="v">${x.error ? '<span style="color:var(--short)">' + esc(x.error) + '</span>' : 'لا توجد صفقة'}</span>`).join('') +
+            `</div></section>`;
+        }
+        const srcs = [...new Set(ok.map(x => x.source))].map(k => SRC_TXT[k](sc.sym)).join('، ');
+        html += `<div class="note">آخر تحديث: ${num(fmtTime(sc.at))} — يتحدّث تلقائياً كل 3 دقائق.<br>
+          المصدر: ${esc(srcs)} (مجاني وبدون مفتاح، وقد يختلف السعر قليلاً عن السعر الفوري).<br>
+          الأرقام تحليل آلي على الشموع المغلقة وليست نصيحة مالية، وتأكد من السعر الحالي قبل الدخول.</div>`;
+      }
     }
     m.innerHTML = html;
-    if (r && !S.noKey) { drawChart(r); bindChart(); }
-    const g = $('goSet'); if (g) g.onclick = openSettings;
     const rt = $('retry'); if (rt) rt.onclick = load;
   }
 
@@ -610,7 +690,7 @@
       <h3>الإعدادات</h3>
       <h4>بيانات الذهب (XAU/USD)</h4>
       <div class="f"><label for="twKey">مفتاح Twelve Data</label><input type="text" id="twKey" value="${s.twelveKey || ''}" placeholder="API key" autocomplete="off"></div>
-      <div class="hint">اختياري ولا تحتاجه. بدون مفتاح يستخدم التطبيق بث Binance المباشر، وYahoo كاحتياط. أضف المفتاح فقط لو بدك السعر الفوري XAU/USD.</div>
+      <div class="hint">اختياري ولا تحتاجه: المصادر المجانية (Binance وYahoo) تكفي. يُستخدم المفتاح كاحتياط فقط إذا فشلت.</div>
       <h4>استراتيجية OB (مناطق العرض والطلب)</h4>
       ${numF('obSwingLen', 'حساسية السوينغ للمناطق', s.obSwingLen, '1', 'أعلى = مناطق أقل وأقوى.')}
       ${numF('obMinDist', 'أقل مسافة بين المناطق (شمعة)', s.obMinDist, '1')}
@@ -647,7 +727,7 @@
       <div class="btns"><button class="ghost" id="rst">القيم الافتراضية</button><button class="save" id="sv">حفظ</button></div>`;
     $('sheet').classList.add('open');
     $('sv').onclick = saveFromForm;
-    $('rst').onclick = () => { S.settings = Object.assign({}, DEFAULTS, { twelveKey: S.settings.twelveKey }); saveSettings(); closeSettings(); if (S.candles) { analyze(); render(); } else load(); };
+    $('rst').onclick = () => { S.settings = Object.assign({}, DEFAULTS, { twelveKey: S.settings.twelveKey }); saveSettings(); closeSettings(); rescan(); };
   }
   function closeSettings() { $('sheet').classList.remove('open'); }
   function saveFromForm() {
@@ -669,164 +749,45 @@
     s.reentry = Math.max(0, Math.round(s.reentry)); s.orMin = Math.max(1, Math.round(s.orMin));
     s.oneWay = $('oneWay').checked; s.orSession = val('orSession');
     saveSettings(); closeSettings();
-    if (S.candles && S.settings.twelveKey === S.keyUsed) { analyze(); render(); } else load();
+    rescan();
   }
 
-
-  // ── الشارت: TradingView أو شارت الصفقات (مناطق + دخول + أهداف) ───────────────
-  const TV_SYMBOLS = [['OANDA:XAUUSD', 'OANDA'], ['TVC:GOLD', 'TVC']];
-  const TV_INT = { '1m': '1', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '4h': '240', '1d': 'D' };
-  const tvState = { sym: TV_SYMBOLS[0][0], dirty: true };
-
-  function loadChartMode() {
-    try { return localStorage.getItem(MODE_KEY) === 'app' ? 'app' : 'tv'; } catch (e) { return 'tv'; }
-  }
-
-  function setupTV() {
-    const st = document.createElement('style');
-    st.textContent = `
-      #tvPanel h2{display:flex;justify-content:space-between;align-items:center}
-      #tvPanel .tvsyms{display:flex;gap:4px}
-      #tvPanel .tvsyms button{padding:4px 10px;border-radius:7px;background:var(--surface);color:var(--muted);font-size:12px;font-weight:600}
-      #tvPanel .tvsyms button.on{background:var(--raised);color:var(--text)}
-      #tvSyms{margin-bottom:6px}
-      #tvWrap{height:52vh;min-height:320px;max-height:480px;border-radius:8px;overflow:hidden;background:var(--surface)}`;
-    document.head.appendChild(st);
-    const panel = document.createElement('section');
-    panel.className = 'panel'; panel.id = 'tvPanel';
-    panel.innerHTML = `<h2><span>الشارت</span>
-      <span class="tvsyms" id="tvMode"><button data-m="tv">TradingView</button><button data-m="app">الصفقات</button></span></h2>
-      <div class="tvsyms" id="tvSyms">${TV_SYMBOLS.map((x, k) => `<button data-s="${x[0]}" class="${k === 0 ? 'on' : ''}">${x[1]}</button>`).join('')}</div>
-      <div id="tvWrap"></div>`;
-    const m = $('main');
-    m.parentNode.insertBefore(panel, m);
-    $('tvSyms').addEventListener('click', (e) => {
-      const b = e.target.closest('button'); if (!b) return;
-      tvState.sym = b.dataset.s;
-      [...$('tvSyms').children].forEach(x => x.classList.toggle('on', x === b));
-      mountTV();
-    });
-    $('tvMode').addEventListener('click', (e) => {
-      const b = e.target.closest('button'); if (!b || b.dataset.m === S.chartMode) return;
-      S.chartMode = b.dataset.m;
-      try { localStorage.setItem(MODE_KEY, S.chartMode); } catch (e2) {}
-      applyMode();
-      render();   // يظهر/يختفي شارت الصفقات
-    });
-    applyMode();
-  }
-
-  function applyMode() {
-    const tv = S.chartMode === 'tv';
-    if ($('tvMode')) [...$('tvMode').children].forEach(x => x.classList.toggle('on', x.dataset.m === S.chartMode));
-    if ($('tvSyms')) $('tvSyms').style.display = tv ? '' : 'none';
-    if ($('tvWrap')) $('tvWrap').style.display = tv ? '' : 'none';
-    syncTV();
-  }
-
-  // يُعاد بناء ويدجت TradingView فقط عند تغيّر الفريم أو الرمز (وليس عند تحديث البيانات)
-  function mountTV() { tvState.dirty = true; syncTV(); }
-
-  function syncTV() {
-    if (S.chartMode !== 'tv' || !tvState.dirty) return;
-    const wrap = $('tvWrap'); if (!wrap) return;
-    tvState.dirty = false;
-    wrap.innerHTML = '';
-    const c = document.createElement('div');
-    c.className = 'tradingview-widget-container'; c.style.cssText = 'height:100%;width:100%';
-    const w = document.createElement('div');
-    w.className = 'tradingview-widget-container__widget'; w.style.cssText = 'height:100%;width:100%';
-    c.appendChild(w);
-    const sc = document.createElement('script');
-    sc.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
-    sc.async = true;
-    sc.onerror = () => { wrap.innerHTML = '<div class="err">تعذّر تحميل TradingView. تأكد من الإنترنت.</div>'; };
-    sc.innerHTML = JSON.stringify({
-      autosize: true, symbol: tvState.sym, interval: TV_INT[S.tf] || '15', timezone: 'Etc/UTC',
-      theme: 'dark', style: '1', locale: 'en', backgroundColor: '#0D1B22',
-      hide_side_toolbar: true, allow_symbol_change: false, save_image: false, calendar: false,
-      support_host: 'https://www.tradingview.com'
-    });
-    c.appendChild(sc);
-    wrap.appendChild(c);
-  }
-
-  // ── بث مباشر: الشمعة الحالية تتحرك لحظياً (Binance WebSocket) ────────────────
-  const LIVE = { ws: null, iv: null, retry: 0, timer: 0, want: false, reloadT: 0, hostIdx: 0 };
-  const WS_HOSTS = ['wss://stream.binance.com:9443/ws/', 'wss://data-stream.binance.vision/ws/'];
-  function stopLive() {
-    LIVE.want = false; clearTimeout(LIVE.timer);
-    if (LIVE.ws) { try { LIVE.ws.onclose = null; LIVE.ws.close(); } catch (e) {} LIVE.ws = null; }
-    LIVE.iv = null;
-  }
-  function startLive() {
-    const iv = BN_INT[S.tf];
-    if (LIVE.ws && LIVE.iv === iv && LIVE.ws.readyState <= 1) { LIVE.want = true; return; }
-    stopLive(); LIVE.want = true; LIVE.iv = iv; S.live = null;
-    openLive();
-  }
-  function openLive() {
-    if (!LIVE.want || typeof WebSocket === 'undefined') return;
-    let ws;
-    try { ws = new WebSocket(WS_HOSTS[LIVE.hostIdx % WS_HOSTS.length] + 'paxgusdt@kline_' + LIVE.iv); } catch (e) { return; }
-    LIVE.ws = ws;
-    ws.onopen = () => { LIVE.retry = 0; };
-    ws.onmessage = (ev) => { try { onTick(JSON.parse(ev.data)); } catch (e) {} };
-    ws.onerror = () => { try { ws.close(); } catch (e) {} };
-    ws.onclose = () => {
-      if (!LIVE.want || LIVE.ws !== ws) return;
-      LIVE.hostIdx++;
-      LIVE.timer = setTimeout(openLive, Math.min(15000, 2000 * ++LIVE.retry));
-    };
-  }
-  function onTick(m) {
-    const k = m && m.k; if (!k || k.i !== LIVE.iv) return;
-    S.live = { t: +k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v };
-    const px = $('px'); if (px) px.innerHTML = num(fmt(S.live.c, 2));
-    if (S.chartMode === 'app') redraw();
-    // عند إغلاق الشمعة: أعد التحميل ليُعاد تحليل الاستراتيجية على الشمعة المغلقة
-    if (k.x && !LIVE.reloadT) LIVE.reloadT = setTimeout(() => { LIVE.reloadT = 0; if (!S.loading) load(); }, 2000);
-  }
 
   // ── wiring ──────────────────────────────────────────────────────────────
-  function seg(id, key) {
-    $(id).addEventListener('click', (e) => {
-      const b = e.target.closest('button'); if (!b) return;
-      S.view = { n: 90, off: 0 };
-      if (key === 'strat') {
-        const prevTf = S.tf;
-        S.strat = b.dataset.v;
-        [...$(id).children].forEach(x => x.classList.toggle('on', x === b));
-        S.tf = S.tfBy[S.strat];
-        buildTfSeg();
-        saveStrat();
-        if (S.tf !== prevTf) { S.candles = null; S.result = null; mountTV(); render(); load(); }   // فريم مختلف → بيانات جديدة
-        else if (S.candles) { analyze(); render(); } else { S.result = null; render(); load(); }
-      } else {
-        S.tf = b.dataset.v;
-        S.tfBy[S.strat] = S.tf; saveTfBy();
-        [...$(id).children].forEach(x => x.classList.toggle('on', x === b));
-        S.candles = null; S.result = null; mountTV(); render(); load();   // new timeframe → new data
-      }
-    });
+  function buildSymSeg() {
+    let el = $('symSeg');
+    if (!el) {
+      el = document.createElement('div'); el.className = 'seg'; el.id = 'symSeg';
+      $('stratSeg').parentNode.insertBefore(el, $('stratSeg'));
+      el.addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b || b.dataset.v === S.sym) return;
+        S.sym = b.dataset.v; S.dec = SYMS[S.sym].dec;
+        try { localStorage.setItem(SYM_KEY, S.sym); } catch (e2) {}
+        buildSymSeg(); S.scan = null; render(); load();
+      });
+    }
+    el.innerHTML = Object.keys(SYMS).map(k => `<button data-v="${k}" class="${k === S.sym ? 'on' : ''}">${SYMS[k].short}</button>`).join('');
+    const pill = document.querySelector('header .pair, header .tag, header .sym');
+    if (pill) pill.textContent = SYMS[S.sym].name.split(' ').pop();
   }
-  buildTfSeg();
-  setupTV();
-  seg('stratSeg', 'strat'); seg('tfSeg', 'tf');
+
+  $('tfSeg').style.display = 'none';   // الفريمات تُفحص كلها تلقائياً حسب الاستراتيجية
+  buildSymSeg();
+  $('stratSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b || b.dataset.v === S.strat) return;
+    S.strat = b.dataset.v; saveStrat();
+    [...$('stratSeg').children].forEach(x => x.classList.toggle('on', x === b));
+    S.scan = null; render(); load();
+  });
   [...$('stratSeg').children].forEach(x => x.classList.toggle('on', x.dataset.v === S.strat));
   $('btnRefresh').onclick = load;
   $('btnSettings').onclick = openSettings;
   $('sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSettings(); });
-  window.addEventListener('resize', redraw);
-  // the free gold API has a daily request cap, so refresh every 3 minutes at most
+  // تحديث تلقائي كل 3 دقائق كحد أدنى
   setInterval(() => {
     if (document.hidden) return;
     if (Date.now() - S.lastLoad >= 180000) load();
   }, 15000);
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { stopLive(); return; }
-    if (S.source === 'binance' && S.candles) startLive();
-    if (Date.now() - S.lastLoad >= 180000) load();
-  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - S.lastLoad >= 180000) load(); });
   load();
 })();
